@@ -149,6 +149,8 @@ final class MCPModel: ObservableObject {
                     : "\(server.name) was not signed in. Finish the sign-in in your browser, or press Connect to try again."
                 self.loadSignIns()
                 self.loadListed()
+                // the app connects a moment after the sign-in ends, so look again
+                for wait in [3.0, 8.0] { DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.loadListed() } }
             }
         }
         do { try process.run() } catch { message = "The sign-in could not start because the \(client.name) command was not found."; return }
@@ -326,6 +328,14 @@ struct MCPView: View {
         }
     }
 
+    /// A browser sign-in has no key to add, so say what "needs a key" really means for it.
+    func shownResult(_ result: (ok: Bool, message: String)?, _ way: String) -> (ok: Bool, message: String)? {
+        guard let result, result.message == needsKey else { return result }
+        if way == "Signed in with browser" { return (true, "Online, and you are signed in.") }
+        if way == "Not signed in" { return (false, "Online. Press Connect to sign in.") }
+        return result
+    }
+
     func row(_ server: Server, _ client: Client) -> some View {
         let id = model.key(server), way = model.signIn(server, client)
         let canConnect = server.url != nil && server.headers.isEmpty && loginTool(client) != nil
@@ -343,7 +353,7 @@ struct MCPView: View {
                     Text("\(way.text)  ·  \(server.url.flatMap { URL(string: $0)?.host } ?? (((server.command ?? "") as NSString).lastPathComponent + " on this Mac"))")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let result = model.results[id] {
+                if let result = shownResult(model.results[id], way.text) {
                     HStack(spacing: 8) {
                         resultText(result)
                         if result.message == needsKey {
@@ -456,6 +466,11 @@ struct MCPView: View {
             }
         }
         .onAppear { model.load(); model.loadSignIns() }
+        // coming back from the browser: sign-ins may have changed
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.loadListed()
+            model.loadSignIns()
+        }
         .sheet(item: $model.editing) { form($0) }
         .confirmationDialog("Copy to \(model.ask?.target.name ?? "app")?", isPresented: Binding(
             get: { model.ask != nil }, set: { if !$0 { model.ask = nil } }), presenting: model.ask) { ask in
