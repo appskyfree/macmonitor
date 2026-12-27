@@ -22,6 +22,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>local.macmonitor</string>
   <key>CFBundleExecutable</key><string>MacMonitor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Sky Free Research Solutions LLC</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>

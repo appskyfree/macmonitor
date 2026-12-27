@@ -121,4 +121,4 @@ This app can stop processes, move files to the Trash, uninstall tools and change
 
 [MIT](LICENSE)
 
-Product names belong to their owners. This project is not affiliated with them.
+Made by Sky Free Research Solutions LLC. Product names belong to their owners. This project is not affiliated with them.
