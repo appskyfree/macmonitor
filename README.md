@@ -103,6 +103,10 @@ Turn off **Open at login** if you turned it on, quit the app, and move `/Applica
 sh test.sh
 ```
 
+## Release
+
+To make a signed and notarized download, create a **Developer ID Application** certificate, save a notarization sign-in as `appnotary` with `xcrun notarytool store-credentials`, then run `sh release.sh`.
+
 ## Safety
 
 This app can stop processes, move files to the Trash, uninstall tools and change the settings files of other apps. Read what a confirmation says before you accept it.
