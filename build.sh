@@ -1,10 +1,15 @@
 #!/bin/sh
-# Builds "Mac Monitor.app" next to this script and installs it in /Applications.
+# Builds "Devyard.app" next to this script and installs it in /Applications.
 set -e
 cd "$(dirname "$0")"
-APP="build/Mac Monitor.app"
+APP="build/Devyard.app"
+rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-swiftc -O -parse-as-library -target "$(uname -m)-apple-macos15.0" Sources/*.swift -o "$APP/Contents/MacOS/MacMonitor"
+# one app for both Apple silicon and Intel Macs
+for arch in arm64 x86_64; do
+  swiftc -O -parse-as-library -target "$arch-apple-macos15.0" Sources/*.swift -o "build/MacMonitor-$arch"
+done
+lipo -create build/MacMonitor-arm64 build/MacMonitor-x86_64 -output "$APP/Contents/MacOS/MacMonitor"
 mkdir -p "$APP/Contents/Resources"
 swift MakeIcon.swift build/AppIcon.iconset
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
@@ -13,7 +18,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleName</key><string>Mac Monitor</string>
+  <key>CFBundleName</key><string>Devyard</string>
   <key>CFBundleIdentifier</key><string>local.macmonitor</string>
   <key>CFBundleExecutable</key><string>MacMonitor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -23,5 +28,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP"
-ditto "$APP" "/Applications/Mac Monitor.app"
-echo "Installed /Applications/Mac Monitor.app"
+if [ "$1" = "zip" ]; then
+  ditto -c -k --keepParent "$APP" build/Devyard.zip
+  echo "Made build/Devyard.zip"
+  exit 0
+fi
+ditto "$APP" "/Applications/Devyard.app"
+echo "Installed /Applications/Devyard.app"
