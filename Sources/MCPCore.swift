@@ -8,12 +8,26 @@ struct Server: Identifiable {
     var env: [String: String] = [:]
     var url: String?
     var headers: [String: String] = [:]
+    var disabled = false             // turned off in the app it came from
     var id: String { name }
 
     /// Shown on screen. Arguments, keys and URL paths are left out because they can hold secrets.
     var summary: String {
         if let url { return "Online: " + (URL(string: url)?.host ?? "address saved") }
         return "Runs on this Mac: " + ((command ?? "?") as NSString).lastPathComponent
+    }
+    /// The whole command, with anything that looks like a secret hidden.
+    var commandLine: String {
+        var hide = false
+        let words = args.map { word -> String in
+            if hide { hide = false; return "•••" }
+            let secret = word.range(of: "key|token|secret|password|authorization|bearer", options: [.regularExpression, .caseInsensitive]) != nil
+            if secret && word.hasPrefix("-") && !word.contains("=") { hide = true; return word }
+            if secret || word.hasPrefix("sk-") || word.contains("://") && word.contains("@") { return "•••" }
+            return word
+        }
+        let names = env.keys.sorted().joined(separator: ", ")
+        return ([command ?? "?"] + words).joined(separator: " ") + (names.isEmpty ? "" : "  (keys passed: \(names))")
     }
     var needsInput: Bool { (args + env.values + headers.values).contains { $0.contains("${input:") } }
 }
@@ -138,6 +152,7 @@ func servers(of client: Client) throws -> [Server] {
         s.env = (e["environment"] ?? e["env"]) as? [String: String] ?? [:]
         s.url = (e["url"] ?? e["httpUrl"]) as? String
         s.headers = e["headers"] as? [String: String] ?? [:]
+        s.disabled = (e["enabled"] as? Bool) == false || (e["disabled"] as? Bool) == true
         return s.command == nil && s.url == nil ? nil : s
     }
     .sorted { $0.name < $1.name }
@@ -192,6 +207,7 @@ func codexServers(_ text: String) -> [Server] {
             switch key {
             case "command": found[n]?.command = tomlString(value)
             case "url": found[n]?.url = tomlString(value)
+            case "enabled": found[n]?.disabled = value.hasPrefix("false")
             case "args": found[n]?.args = matches(quoted, value).compactMap { tomlString($0[0]) }
             case "env", "http_headers":
                 for m in matches(#"([A-Za-z0-9_-]+|"[^"]*")\s*=\s*("# + quoted + ")", value) {
@@ -212,6 +228,7 @@ func tomlQuote(_ s: String) -> String {
 
 func codexBlock(_ s: Server, _ name: String) -> String {
     var lines = ["[mcp_servers.\(name)]"]
+    if s.disabled { lines.append("enabled = false") }
     if let url = s.url { lines.append("url = \(tomlQuote(url))") }
     else {
         lines.append("command = \(tomlQuote(s.command ?? ""))")
@@ -229,6 +246,9 @@ func codexBlock(_ s: Server, _ name: String) -> String {
 /// Why this server cannot go to this app, or nil when it can.
 func blocker(_ s: Server, _ target: Client) -> String? {
     if target.style == .desktop && s.url != nil { return "online servers are added in its Connectors screen" }
+    if s.disabled && ![Style.codex, .opencode].contains(target.style) {
+        return "it is turned off and this app cannot keep it off"
+    }
     if let existing = try? servers(of: target), existing.contains(where: { safeName($0.name) == safeName(s.name) }) {
         return "already there"
     }
@@ -252,6 +272,7 @@ func entry(_ s: Server, _ style: Style) -> [String: Any] {
         if style == .claude || style == .vscode { e["type"] = "stdio" }
         if !s.env.isEmpty { e["env"] = s.env }
     }
+    if s.disabled && style == .opencode { e["enabled"] = false }
     return e
 }
 
@@ -265,6 +286,7 @@ func save(_ data: Data, to path: String) throws {
         let backup = path + ".macmonitor-backup"
         try? fm.removeItem(atPath: backup)
         try fm.copyItem(atPath: path, toPath: backup)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup)
     }
     try data.write(to: URL(fileURLWithPath: path), options: .atomic)
     try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
@@ -290,7 +312,11 @@ func changeJSON(_ client: Client, _ change: (inout [String: Any]) throws -> Void
             }
             try change(&nested)
             for (name, value) in nested {
-                if var e = value as? [String: Any], e["enabled"] != nil { e["enabled"] = nil; nested[name] = e }
+                if var e = value as? [String: Any], let on = e["enabled"] as? Bool {
+                    if !on { e["disabled"] = true }
+                    e["enabled"] = nil
+                    nested[name] = e
+                }
             }
             entries["servers"] = nested
         } else {
@@ -392,7 +418,9 @@ func update(_ s: Server, in client: Client) throws {
         }
         let header = main.lines[0]
         let nameInFile = matches(#"^\s*\[mcp_servers\.("[^"]*"|[A-Za-z0-9_-]+)\]"#, header).first?[1] ?? s.name
-        var block = codexBlock(s, nameInFile).components(separatedBy: "\n")
+        var again = s
+        again.disabled = false               // an "enabled" line is among the kept ones
+        var block = codexBlock(again, nameInFile).components(separatedBy: "\n")
         let firstSub = block.firstIndex(where: \.isEmpty) ?? block.count
         block.insert(contentsOf: kept, at: firstSub)
         for part in split.own where !["", "env", "http_headers"].contains(part.sub) { block += part.lines }
@@ -400,7 +428,9 @@ func update(_ s: Server, in client: Client) throws {
     } else {
         try changeJSON(client) { entries in
             guard var old = entries[s.name] as? [String: Any] else { throw ClientError(message: "The server is no longer in the file.") }
-            var new = entry(s, client.style)
+            var kept = s
+            kept.disabled = false            // the file's own on or off setting stays as it is
+            var new = entry(kept, client.style)
             if old["enabled"] != nil { new["enabled"] = old["enabled"] }
             for key in ["command", "args", "env", "environment", "url", "httpUrl", "headers", "type"] where new[key] == nil {
                 old[key] = nil
@@ -419,7 +449,8 @@ func update(_ s: Server, in client: Client) throws {
 @discardableResult
 func add(_ list: [Server], to target: Client) throws -> Int {
     let path = mcpHome + "/" + target.file
-    let fresh = list.filter { blocker($0, target) == nil }
+    var taken = Set<String>()
+    let fresh = list.filter { blocker($0, target) == nil && taken.insert(safeName($0.name)).inserted }
     if fresh.isEmpty { return 0 }
     if target.style == .codex {
         var text = FileManager.default.fileExists(atPath: path) ? try String(contentsOfFile: path, encoding: .utf8) : ""
@@ -440,7 +471,10 @@ func add(_ list: [Server], to target: Client) throws -> Int {
 
 /// An app opened from Finder has a short PATH, so add the usual places for developer tools.
 func toolEnvironment(_ extra: [String: String] = [:]) -> [String: String] {
-    var env = ProcessInfo.processInfo.environment
+    // Only ordinary settings are passed on, never whatever keys happen to be in this app's environment.
+    let passed: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "PATH",
+                               "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]
+    var env = ProcessInfo.processInfo.environment.filter { passed.contains($0.key) }
     let home = NSHomeDirectory()
     env["PATH"] = (["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin", home + "/.bun/bin"]
                    + [env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"]).joined(separator: ":")
@@ -448,6 +482,49 @@ func toolEnvironment(_ extra: [String: String] = [:]) -> [String: String] {
 }
 
 let needsKey = "Online. Add an API key to test it fully."
+
+/// Keys never travel unprotected: only https, or http to this Mac itself.
+func safeAddress(_ url: URL) -> Bool {
+    url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(url.host ?? ""))
+}
+
+let replyLimit = 1_000_000
+
+/// Finds the answer to our own request: true for a proper result, false for an error, nil if not there yet.
+/// Accepts plain JSON, one object per line, and "data:" lines of an event stream.
+func helloAnswer(_ text: String) -> Bool? {
+    for line in [text] + text.components(separatedBy: .newlines) {
+        var body = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.hasPrefix("data:") { body = String(body.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
+        guard let o = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any],
+              o["jsonrpc"] as? String == "2.0", o["id"] as? Int == 1 else { continue }
+        if o["result"] is [String: Any] { return true }
+        if o["error"] != nil { return false }
+    }
+    return nil
+}
+
+/// Ends a program and whatever it started.
+func stopTree(_ process: Process) {
+    guard process.isRunning else { return }
+    func children(_ pid: Int32) -> [Int32] {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        p.arguments = ["-P", String(pid)]
+        p.standardOutput = out
+        guard (try? p.run()) != nil else { return [] }
+        let found = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        return found.split(separator: "\n").compactMap { Int32($0) }.flatMap { children($0) + [$0] }
+    }
+    let below = children(process.processIdentifier)
+    for pid in below { kill(pid, SIGTERM) }
+    process.terminate()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+        for pid in below { kill(pid, SIGKILL) }
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+}
 
 let hello = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mac-monitor","version":"1.0"}}}"#
 
@@ -461,6 +538,14 @@ final class ReplyReader: NSObject, URLSessionDataDelegate {
     var failed = false
     private var body = Data()
 
+    /// A redirect to another host would carry the saved key with it, so it is not followed.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let from = task.originalRequest?.url, to = request.url
+        let same = from?.host == to?.host && from?.port == to?.port && to.map(safeAddress) == true
+        completionHandler(same ? request : nil)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -471,9 +556,9 @@ final class ReplyReader: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock(); defer { lock.unlock() }
-        body.append(data)
+        if body.count < replyLimit { body.append(data) }
         text = String(decoding: body, as: UTF8.self)
-        if text.contains("\"result\"") || body.count > 1_000_000 { done.signal() }
+        if helloAnswer(text) != nil || body.count >= replyLimit { done.signal() }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -489,6 +574,9 @@ func test(_ s: Server, wait: TimeInterval = 40) -> (ok: Bool, message: String) {
     let done = DispatchSemaphore(value: 0)
     if let address = s.url {
         guard let url = URL(string: address) else { return (false, "The web address is not valid.") }
+        guard safeAddress(url) else {
+            return (false, "Not tested: the address does not start with https://, so your key could be read on the way.")
+        }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = "POST"
         request.httpBody = Data(hello.utf8)
@@ -501,7 +589,7 @@ func test(_ s: Server, wait: TimeInterval = 40) -> (ok: Bool, message: String) {
         _ = reply.done.wait(timeout: .now() + 16)
         session.invalidateAndCancel()
         reply.lock.lock(); defer { reply.lock.unlock() }
-        if reply.text.contains("\"result\"") && (200..<300).contains(reply.code) { return (true, "Works. The server answered.") }
+        if helloAnswer(reply.text) == true && (200..<300).contains(reply.code) { return (true, "Works. The server answered.") }
         switch reply.code {
         case 401, 403:
             return (false, s.headers.isEmpty
@@ -528,9 +616,8 @@ func test(_ s: Server, wait: TimeInterval = 40) -> (ok: Bool, message: String) {
         let data = handle.availableData
         if data.isEmpty { handle.readabilityHandler = nil; done.signal(); return }
         lock.lock(); defer { lock.unlock() }
-        text.append(data)
-        let all = String(decoding: text, as: UTF8.self)
-        if all.contains("\"result\"") || all.contains("\"error\"") { done.signal() }
+        if text.count < replyLimit { text.append(data) }
+        if text.count >= replyLimit || helloAnswer(String(decoding: text, as: UTF8.self)) != nil { done.signal() }
     }
     do { try process.run() } catch { return (false, "The command could not be started. Check that it is installed.") }
     try? input.fileHandleForWriting.write(contentsOf: Data((hello + "\n").utf8))
@@ -538,9 +625,10 @@ func test(_ s: Server, wait: TimeInterval = 40) -> (ok: Bool, message: String) {
     output.fileHandleForReading.readabilityHandler = nil
     lock.lock(); let reply = String(decoding: text, as: UTF8.self); lock.unlock()
     try? input.fileHandleForWriting.close()
-    if process.isRunning { process.terminate() }
-    if reply.contains("\"result\"") { return (true, "Works. The server started and answered.") }
-    if reply.contains("\"error\"") { return (false, "The server started but replied with an error. Check its keys.") }
+    stopTree(process)
+    let answer = helloAnswer(reply)
+    if answer == true { return (true, "Works. The server started and answered.") }
+    if answer == false { return (false, "The server started but replied with an error. Check its keys.") }
     if timedOut { return (false, "The command ran but did not answer in \(Int(wait)) seconds.") }
     return (false, "The command stopped without answering. Check the command, its arguments and keys.")
 }

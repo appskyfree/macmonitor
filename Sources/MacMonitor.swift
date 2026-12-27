@@ -140,6 +140,15 @@ struct Tool: Identifiable {
 /// Tools your code projects run directly. Homebrew cannot know this, so they are locked here.
 let workTools: Set<String> = ["node", "git", "gh"]
 
+/// When a process started, to tell it apart from a later one that got the same number.
+func startTime(_ pid: Int32) -> Int {
+    var info = kinfo_proc()
+    var length = MemoryLayout<kinfo_proc>.stride
+    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&name, 4, &info, &length, nil, 0) == 0, length > 0 else { return 0 }
+    return Int(info.kp_proc.p_starttime.tv_sec)
+}
+
 func brewPath() -> String? {
     ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].first(where: FileManager.default.isExecutableFile(atPath:))
 }
@@ -353,13 +362,16 @@ final class Model: ObservableObject {
         }
     }
 
-    var cleanQueue: [Folder] = []
+    var cleanQueue: [TrashAsk] = []   // exactly the items you confirm
     var onUpdate: (() -> Void)?
     var listVisible: () -> Bool = { true }
     @Published var sortByMemory = false
     @Published var tab = Kind.apps
     @Published var message = ""
-    @Published var pending: [Proc] = []
+    @Published var pending: [Proc] = [] {
+        didSet { pendingStarts = Dictionary(pending.map { ($0.pid, startTime($0.pid)) }, uniquingKeysWith: { a, _ in a }) }
+    }
+    private var pendingStarts: [Int32: Int] = [:]
     @Published var pendingTitle = ""
     @Published var confirming = false
     @Published var folders: [Folder] = []
@@ -443,10 +455,12 @@ final class Model: ObservableObject {
     func stop(force: Bool) {
         let title = pendingTitle
         let targets = pending
+        let starts = pendingStarts
         DispatchQueue.global(qos: .userInitiated).async {
             // Check again that each PID still belongs to the same program before signalling it.
             let now = Dictionary(readProcesses().map { ($0.pid, $0.path) }, uniquingKeysWith: { a, _ in a })
-            for p in targets where now[p.pid] == p.path { kill(p.pid, force ? SIGKILL : SIGTERM) }
+            // the same number and program can be a new process, so the start time must match too
+            for p in targets where now[p.pid] == p.path && startTime(p.pid) == starts[p.pid] { kill(p.pid, force ? SIGKILL : SIGTERM) }
             Thread.sleep(forTimeInterval: 2)
             let alive = Set(readProcesses().map(\.pid))
             let left = targets.filter { alive.contains($0.pid) }.count
@@ -536,6 +550,12 @@ final class Model: ObservableObject {
             var moved = 0
             var measured: [Folder] = []
             for ask in allowed {
+                // a folder swapped for a link could point anywhere, so nothing in it is touched
+                let real = URL(fileURLWithPath: ask.folder.path).resolvingSymlinksInPath().path
+                if real != URL(fileURLWithPath: ask.folder.path).standardizedFileURL.path {
+                    failed.append((ask.folder.path as NSString).lastPathComponent)
+                    continue
+                }
                 for path in ask.paths where (path as NSString).deletingLastPathComponent == ask.folder.path {
                     do {
                         try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
@@ -565,11 +585,12 @@ final class Model: ObservableObject {
 
     func cleanAllSafe() {
         cleanQueue = folders.filter { $0.safety == .safe && !$0.path.hasSuffix("/.Trash") }
+            .map { TrashAsk(title: "", paths: children($0.path), folder: $0) }
         confirmingAll = true
     }
 
     func runCleanAll() {
-        trash(cleanQueue.map { TrashAsk(title: "", paths: children($0.path), folder: $0) })
+        trash(cleanQueue)
     }
 
     var cleanableBytes: Int64 {
@@ -965,7 +986,7 @@ struct ContentView: View {
             Button("Move to Trash", role: .destructive) { model.runCleanAll() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("About \(size(model.cleanableBytes)) goes to the Trash from: \(model.cleanQueue.map { ($0.path as NSString).abbreviatingWithTildeInPath }.joined(separator: ", ")).")
+            Text("About \(size(model.cleanableBytes)) goes to the Trash from: \(model.cleanQueue.map { ($0.folder.path as NSString).abbreviatingWithTildeInPath }.joined(separator: ", ")).")
         }
     }
 

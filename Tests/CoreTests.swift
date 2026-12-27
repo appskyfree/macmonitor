@@ -131,7 +131,7 @@ import Network
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
-                let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"result\":{}}\n\n"
+                let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n"
                 connection.send(content: Data(answer.utf8), completion: .idempotent)
             }
         }
@@ -162,6 +162,37 @@ import Network
         check(signInLink("https://example.com/mcp\n") == nil, "a server address is not a sign-in page")
         let states = listedSignIns("● ⚠ A needs authentication\n● ✓ B connected\n● ✗ C failed\n", names: ["A", "B", "C"])
         check(states == ["A": "not_logged_in", "B": "o_auth"], "statuses read")
+        // security: a turned-off server stays off, or is not copied
+        try write("off/.claude.json", #"{"mcpServers":{"o":{"command":"x","disabled":true}}}"#)
+        let off = try servers(of: client("off", .claude, "off/.claude.json"))
+        check(off.first?.disabled == true, "turned-off server read")
+        for (name, style, file) in [("x", Style.codex, "off/c.toml"), ("o", .opencode, "off/o.json")] {
+            let target = client(name, style, file)
+            try add(off, to: target)
+            check(try servers(of: target).first?.disabled == true, "stays turned off in \(style)")
+        }
+        check(try add(off, to: client("g", .gemini, "off/g.json")) == 0, "not copied where it cannot stay off")
+        var twin = Server(name: "a/same"); twin.command = "x"
+        var twin2 = Server(name: "b/same"); twin2.command = "y"
+        check(try add([twin, twin2], to: client("t", .vscode, "off/t.json")) == 1, "two names that match do not overwrite")
+        var secretive = Server(name: "s"); secretive.command = "run"
+        secretive.args = ["--api-key", "abc123", "--token=zzz", "plain"]; secretive.env = ["K": "hidden"]
+        check(!["abc123", "zzz", "hidden"].contains(where: secretive.commandLine.contains) && secretive.commandLine.contains("plain"), "command shown without secrets")
+        let mode = try fm.attributesOfItem(atPath: mcpHome + "/.codex/config.toml.macmonitor-backup")[.posixPermissions] as? Int
+        check(mode == 0o600, "backup readable only by you")
+        setenv("MONITOR_TEST_SECRET", "leak", 1)
+        check(toolEnvironment()["MONITOR_TEST_SECRET"] == nil && toolEnvironment(["A": "1"])["A"] == "1", "only ordinary settings passed to programs")
+        check(!safeAddress(URL(string: "http://example.com/mcp")!) && safeAddress(URL(string: "http://127.0.0.1/mcp")!), "plain http only to this Mac")
+        check(helloAnswer("something \"result\" else") == nil && helloAnswer(#"{"jsonrpc":"2.0","id":9,"result":{}}"#) == nil, "only the answer to our question counts")
+        // security: a repository cannot make the Git page run its program
+        let trap = mcpHome + "/trap"
+        _ = gitOutput(["git", "init", "-q", trap])
+        try "a".write(toFile: trap + "/f", atomically: true, encoding: .utf8)
+        try "f filter=x\n".write(toFile: trap + "/.gitattributes", atomically: true, encoding: .utf8)
+        _ = gitOutput(["git", "-C", trap, "add", "."])
+        _ = gitOutput(["git", "-C", trap, "config", "filter.x.clean", "touch '\(trap)/ran'; cat"])
+        try "bb".write(toFile: trap + "/f", atomically: true, encoding: .utf8)
+        check(readRepo(trap).unchecked && !fm.fileExists(atPath: trap + "/ran"), "repository with its own programs is not run")
         print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
     }
 }

@@ -5,6 +5,7 @@ struct Repo: Identifiable {
     let branch: String
     let remote: String      // without any user name or token
     let web: String         // empty when there is no page to open
+    var unchecked = false   // its own settings could run programs, so its status was not read
     let changes: Int
     let ahead: Int
     let behind: Int
@@ -75,11 +76,23 @@ func gitOutput(_ arguments: [String], both: Bool = false) -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
-/// Only reads. fsmonitor is off so that a repository cannot make this run its own program.
+/// Settings in a repository that can make Git start a program. A copied or unpacked folder can carry them.
+func canRunPrograms(_ path: String) -> Bool {
+    let keys = gitOutput(["git", "-C", path, "config", "--local", "--no-includes", "--name-only", "--list"]).lowercased()
+    return keys.split(separator: "\n").contains { key in
+        ["filter.", "include.", "includeif.", "extensions.worktreeconfig"]
+            .contains { key.hasPrefix($0) }
+    }
+}
+
+/// Only reads. A repository whose settings could run a program is listed but not looked into.
 func readRepo(_ path: String) -> Repo {
-    let base = ["git", "-C", path, "-c", "core.fsmonitor=false", "--no-optional-locks"]
+    let base = ["git", "-C", path, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks"]
+    let risky = canRunPrograms(path)
     var branch = "", changes = 0, ahead = 0, behind = 0, published = false
-    for line in gitOutput(base + ["status", "--porcelain=v2", "--branch"]).split(separator: "\n") {
+    // submodules have settings of their own, so they are not entered
+    let status = risky ? "" : gitOutput(base + ["status", "--porcelain=v2", "--branch", "--ignore-submodules=all"])
+    for line in status.split(separator: "\n") {
         let words = line.split(separator: " ")
         if line.hasPrefix("# branch.head "), words.count > 2 { branch = String(words[2]) }
         else if line.hasPrefix("# branch.ab "), words.count > 3 {
@@ -89,7 +102,8 @@ func readRepo(_ path: String) -> Repo {
         } else if !line.hasPrefix("#") { changes += 1 }
     }
     let remote = cleanRemote(gitOutput(base + ["config", "--get", "remote.origin.url"]))
-    return Repo(path: path, branch: branch == "(detached)" ? "no branch" : branch, remote: remote.shown, web: remote.web,
+    return Repo(path: path, branch: risky ? "not checked for safety" : branch == "(detached)" ? "no branch" : branch,
+                remote: remote.shown, web: remote.web, unchecked: risky,
                 changes: changes, ahead: ahead, behind: behind, published: published)
 }
 
