@@ -1127,7 +1127,7 @@ struct Ring: View {
         let shown = min(max(fraction, 0), 1)
         VStack(spacing: 6) {
             ZStack {
-                Circle().stroke(color.opacity(0.18), lineWidth: 6)
+                Circle().stroke((shown > 0.85 ? Color.red : color).opacity(0.18), lineWidth: 6)
                 Circle().trim(from: 0, to: shown)
                     .stroke(shown > 0.85 ? Color.red : color, style: StrokeStyle(lineWidth: 6, lineCap: .round))
                     .rotationEffect(.degrees(-90))
@@ -1225,6 +1225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         widget.setContentSize(view.fittingSize)   // a saved frame may have the size of an older design
         widget.setFrameAutosaveName("widget")
+        keepWidgetOnScreen()
         if UserDefaults.standard.object(forKey: "widget") as? Bool ?? true { widget.orderFrontRegardless() }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -1292,9 +1293,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.openFreeMemory()
     }
     func setWidget(_ on: Bool) {
+        keepWidgetOnScreen()
         UserDefaults.standard.set(on, forKey: "widget")
         if on { widget.orderFrontRegardless() } else { widget.orderOut(nil) }
     }
+    /// A saved position may no longer fit: a wider design, or a smaller or unplugged display.
+    func keepWidgetOnScreen() {
+        guard let area = (widget.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let gap: CGFloat = 16, size = widget.frame.size
+        widget.setFrameOrigin(NSPoint(x: min(max(widget.frame.minX, area.minX + gap), area.maxX - size.width - gap),
+                                      y: min(max(widget.frame.minY, area.minY + gap), area.maxY - size.height - gap)))
+    }
+
     @objc func toggleWidget() { setWidget(!widget.isVisible) }
     @objc func toggleLogin() {
         do {

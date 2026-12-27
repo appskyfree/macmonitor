@@ -16,6 +16,34 @@ It also has a small always-on-top widget and a menu bar item.
 
 MCP settings are read from Claude Code, Claude Desktop, Codex, OpenCode, Kilo, VS Code, Cursor and Gemini CLI when they are installed.
 
+## Screenshots
+
+Taken with sample data.
+
+**Running**: what is using your Mac, with a Stop button
+
+<img src="docs/screenshots/running.png" alt="Running apps with CPU, memory and Stop buttons" width="720">
+
+**Storage**: large folders, and whether they are safe to delete
+
+<img src="docs/screenshots/storage.png" alt="Folders with sizes and safety labels" width="720">
+
+**MCP**: the servers of your AI apps
+
+<img src="docs/screenshots/mcp.png" alt="MCP servers with sign-in status, Test and Connect" width="720">
+
+**Brew tools**: what nothing depends on
+
+<img src="docs/screenshots/brew.png" alt="Homebrew installs with sizes and uninstall buttons" width="720">
+
+**CLI**: command-line tools and where they came from
+
+<img src="docs/screenshots/cli.png" alt="Command-line tools marked npm, Brew or Other" width="720">
+
+**Widget**: stays on top of other windows
+
+<img src="docs/screenshots/widget.png" alt="Widget with rings for memory, disk and load" width="248">
+
 ## Install
 
 You need macOS 15 or later. Xcode is not needed.
