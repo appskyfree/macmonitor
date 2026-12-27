@@ -12,6 +12,12 @@ if [ -z "$IDENTITY" ]; then
   exit 1
 fi
 
+if ! xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
+  echo "Not signed: the notarization sign-in '$PROFILE' is not saved on this Mac, or Apple refused it." >&2
+  echo "Save it with: xcrun notarytool store-credentials $PROFILE" >&2
+  exit 1
+fi
+
 sh build.sh zip
 APP="build/Devyard.app"
 codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
