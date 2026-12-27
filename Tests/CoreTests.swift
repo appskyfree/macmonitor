@@ -108,6 +108,20 @@ import Foundation
         let bad = client("b", .claude, "bad/mcp.json")
         check((try? add(from, to: bad)) == nil, "broken file is refused")
         check(try String(contentsOfFile: mcpHome + "/bad/mcp.json", encoding: .utf8) == "{ broken", "broken file untouched")
+        // Git: remote addresses lose user names and tokens, and repositories are read correctly
+        check(cleanRemote("https://someone:secret@github.com/o/r.git").shown == "github.com/o/r", "token removed from remote")
+        check(cleanRemote("git@github.com:o/r.git").web == "https://github.com/o/r", "ssh remote has a web page")
+        check(cleanRemote("ssh://git@host.example.com:22/o/r").shown == "host.example.com/o/r", "ssh scheme cleaned")
+        check(!cleanRemote("https://github.com/o/r?token=abc").shown.contains("abc"), "query removed")
+        check(cleanRemote("/tmp/other").web.isEmpty, "local remote has no web page")
+        let tree = mcpHome + "/tree"
+        _ = gitOutput(["git", "init", "-q", "-b", "main", tree + "/app"])
+        try "x".write(toFile: tree + "/app/new.txt", atomically: true, encoding: .utf8)
+        _ = gitOutput(["git", "init", "-q", tree + "/Documents/hidden"])
+        check(findRepos(in: tree, includePrivate: false) == [tree + "/app"], "private folders skipped")
+        check(findRepos(in: tree, includePrivate: true).count == 2, "private folders included on request")
+        let repo = readRepo(tree + "/app")
+        check(repo.branch == "main" && repo.changes == 1 && !repo.published, "repository status read")
         print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
     }
 }
