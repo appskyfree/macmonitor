@@ -94,6 +94,7 @@ func readJSON(_ path: String) throws -> [String: Any] {
 }
 
 var openCodeCLI = "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
+let kiloCLI = "/Applications/Kilo.app/Contents/Resources/kilo/darwin-arm64/bin/kilo"
 
 /// OpenCode 2 and later keeps servers in mcp.servers and ignores the older layout.
 func openCodeIsNew() -> Bool {
@@ -552,8 +553,51 @@ func loginTool(_ client: Client) -> String? {
     case "Codex": return "codex"
     case "Claude Code": return "claude"
     case "OpenCode": return FileManager.default.isExecutableFile(atPath: openCodeCLI) ? openCodeCLI : "opencode"
+    case "Kilo": return FileManager.default.isExecutableFile(atPath: kiloCLI) ? kiloCLI : "kilo"
     default: return client.project == nil ? nil : "claude"
     }
+}
+
+/// Command output without the codes that colour it in Terminal.
+func plainText(_ text: String) -> String {
+    text.replacingOccurrences(of: "\u{1b}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+}
+
+/// The sign-in page a command printed, once its whole line has arrived. Only https pages are opened.
+func signInLink(_ output: String) -> URL? {
+    let text = plainText(output)
+    guard let found = text.range(of: #"https://[^\s"'<>]+\?[^\s"'<>]+(?=\s)"#, options: .regularExpression) else { return nil }
+    return URL(string: String(text[found]))
+}
+
+/// Reads the status that `mcp list` shows for each of the given servers.
+func listedSignIns(_ output: String, names: [String]) -> [String: String] {
+    var found: [String: String] = [:]
+    for line in plainText(output).components(separatedBy: "\n") {
+        let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+        for name in names where words.contains(name) {
+            let low = line.lowercased()
+            if low.contains("needs auth") || low.contains("needs_auth") { found[name] = "not_logged_in" }
+            else if low.contains("connected") && !low.contains("not connected") && !low.contains("disconnected") { found[name] = "o_auth" }
+        }
+    }
+    return found
+}
+
+/// OpenCode and Kilo report sign-ins in their own list. Blocks, so call it away from the screen thread.
+func toolSignIns(_ tool: String, names: [String]) -> [String: String] {
+    let process = Process(), output = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = [tool, "mcp", "list"]
+    process.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
+    process.environment = toolEnvironment()
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    do { try process.run() } catch { return [:] }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if process.isRunning { process.terminate() } }
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    return listedSignIns(String(decoding: data, as: UTF8.self), names: names)
 }
 
 /// What Codex itself says about each server's sign-in. Other apps do not report it.

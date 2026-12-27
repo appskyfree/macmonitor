@@ -155,6 +155,13 @@ import Network
         check(try servers(of: new).map(\.name) == ["New", "Old"], "OpenCode 2 layout read")
         try remove("Old", from: new)
         check(try servers(of: new).map(\.name) == ["New"], "OpenCode 2 delete")
+        // sign-in pages and statuses printed by OpenCode and Kilo
+        check(signInLink("\u{1b}[90m  https://example.com/authorize?a=1&b=2\u{1b}[0m\n")?.query == "a=1&b=2", "sign-in page found")
+        check(signInLink("  https://example.com/authorize?a=1") == nil, "half a line is not opened")
+        check(signInLink("http://example.com/authorize?a=1\n") == nil, "only https is opened")
+        check(signInLink("https://example.com/mcp\n") == nil, "a server address is not a sign-in page")
+        let states = listedSignIns("● ⚠ A needs authentication\n● ✓ B connected\n● ✗ C failed\n", names: ["A", "B", "C"])
+        check(states == ["A": "not_logged_in", "B": "o_auth"], "statuses read")
         print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct CopyAsk {
     let servers: [Server]
@@ -26,6 +27,8 @@ final class MCPModel: ObservableObject {
     @Published var formResult: (ok: Bool, message: String)?
     @Published var signIns: [String: String] = [:]     // Codex server name → auth status
     @Published var connecting: [String: Process] = [:]
+    @Published var listed: [String: String] = [:]     // "app/server" → status, for OpenCode and Kilo
+    @Published var links: [String: URL] = [:]         // sign-in pages waiting for you
 
     // the add / edit form
     @Published var editing: Editing?
@@ -58,6 +61,7 @@ final class MCPModel: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.groups = found
+                self.loadListed()
                 if !found.contains(where: { $0.client.name == self.selected }) {
                     self.selected = (found.first { !$0.servers.isEmpty } ?? found.first)?.client.name ?? ""
                 }
@@ -72,12 +76,24 @@ final class MCPModel: ObservableObject {
         }
     }
 
+    /// Asks OpenCode and Kilo which of their servers are signed in.
+    func loadListed() {
+        for group in groups where ["OpenCode", "Kilo"].contains(group.client.name) && !group.servers.isEmpty {
+            let app = group.client.name, names = group.servers.map(\.name)
+            guard let tool = loginTool(group.client) else { continue }
+            DispatchQueue.global().async {
+                let found = toolSignIns(tool, names: names)
+                DispatchQueue.main.async { for (name, status) in found { self.listed[app + "/" + name] = status } }
+            }
+        }
+    }
+
     /// How this server proves who you are: the words shown, and their symbol.
     func signIn(_ server: Server, _ client: Client) -> (text: String, icon: String) {
         if !server.headers.isEmpty { return ("API key", "key") }
         if server.url == nil { return server.env.isEmpty ? ("No key needed", "minus.circle") : ("API key", "key") }
-        if client.name == "Codex" {
-            switch signIns[server.name] {
+        if ["Codex", "OpenCode", "Kilo"].contains(client.name) {
+            switch client.name == "Codex" ? signIns[server.name] : listed[client.name + "/" + server.name] {
             case "o_auth": return ("Signed in with browser", "person.crop.circle.badge.checkmark")
             case "not_logged_in": return ("Not signed in", "person.crop.circle.badge.xmark")
             case "bearer_token": return ("API key", "key")
@@ -92,7 +108,9 @@ final class MCPModel: ObservableObject {
         guard let client = group?.client, let tool = loginTool(client) else { return }
         let id = key(server), process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        let verb = client.name == "OpenCode" ? "auth" : "login"
+        // OpenCode and Kilo may only print the sign-in page, so it is read and opened here
+        let opensHere = client.name == "OpenCode" || client.name == "Kilo"
+        let verb = opensHere ? "auth" : "login"
         // OpenCode skips servers saved in its old layout, so move them before signing in
         if client.name == "OpenCode" {
             do { try changeJSON(client) { _ in } }
@@ -105,13 +123,32 @@ final class MCPModel: ObservableObject {
         process.standardInput = Pipe()
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        if opensHere {
+            process.currentDirectoryURL = URL(fileURLWithPath: client.project ?? NSHomeDirectory())
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            var text = ""
+            var opened = false
+            output.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil; return }
+                if opened { return }   // keep reading so the command is never blocked
+                text += String(decoding: data, as: UTF8.self)
+                guard let url = signInLink(text) else { return }
+                opened = true
+                DispatchQueue.main.async { self.links[id] = url; NSWorkspace.shared.open(url) }
+            }
+        }
         process.terminationHandler = { done in
             DispatchQueue.main.async {
+                self.links[id] = nil
                 guard self.connecting.removeValue(forKey: id) != nil else { return }   // cancelled
                 self.message = done.terminationStatus == 0
                     ? "\(server.name) is now signed in for \(client.name). Restart it if the server does not show."
                     : "\(server.name) was not signed in. Finish the sign-in in your browser, or press Connect to try again."
                 self.loadSignIns()
+                self.loadListed()
             }
         }
         do { try process.run() } catch { message = "The sign-in could not start because the \(client.name) command was not found."; return }
@@ -120,6 +157,7 @@ final class MCPModel: ObservableObject {
     }
 
     func cancelConnect(_ server: Server) {
+        links[key(server)] = nil
         connecting.removeValue(forKey: key(server))?.terminate()
     }
 
@@ -319,8 +357,11 @@ struct MCPView: View {
             Spacer()
             if model.connecting[id] != nil {
                 ProgressView().controlSize(.small)
+                if let url = model.links[id] {
+                    Button("Open sign-in page") { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+                }
                 Button("Cancel") { model.cancelConnect(server) }.help("Finish the sign-in in your browser")
-            } else if canConnect && (signedOut || (client.name == "OpenCode" && way.text == "No key saved")) {
+            } else if canConnect && (signedOut || (["OpenCode", "Kilo"].contains(client.name) && way.text == "No key saved")) {
                 Button("Connect") { model.connect(server) }.buttonStyle(.borderedProminent)
             }
             if model.testing.contains(id) { ProgressView().controlSize(.small) }
