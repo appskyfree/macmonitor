@@ -480,6 +480,7 @@ struct MCPView: View {
                 }
             }
         }
+        .overlay { if model.groups.isEmpty { ProgressView("Reading your apps' settings…") } }
         .onAppear { model.load(); model.loadSignIns() }
         // coming back from the browser: sign-ins may have changed
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
