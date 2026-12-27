@@ -193,6 +193,14 @@ import Network
         _ = gitOutput(["git", "-C", trap, "config", "filter.x.clean", "touch '\(trap)/ran'; cat"])
         try "bb".write(toFile: trap + "/f", atomically: true, encoding: .utf8)
         check(readRepo(trap).unchecked && !fm.fileExists(atPath: trap + "/ran"), "repository with its own programs is not run")
+        check(!canRunPrograms(tree + "/app"), "an ordinary repository is read")
+        _ = gitOutput(["git", "-C", tree + "/app", "config", "something.new", "x"])
+        check(canRunPrograms(tree + "/app"), "an unknown setting is not trusted")
+        var long = Server(name: "l"); long.command = "run"; long.args = ["a1b2c3d4e5f6g7h8i9j0k1", "/Users/x/dir1/a-long-script-name.js"]
+        check(!long.commandLine.contains("a1b2c3") && long.commandLine.contains("script-name"), "long keys hidden, paths shown")
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: mcpHome + "/.codex/config.toml")
+        try save(Data("a = 1\n".utf8), to: mcpHome + "/.codex/config.toml")
+        check(try fm.attributesOfItem(atPath: mcpHome + "/.codex/config.toml")[.posixPermissions] as? Int == 0o600, "written settings readable only by you")
         print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
     }
 }

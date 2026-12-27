@@ -140,15 +140,6 @@ struct Tool: Identifiable {
 /// Tools your code projects run directly. Homebrew cannot know this, so they are locked here.
 let workTools: Set<String> = ["node", "git", "gh"]
 
-/// When a process started, to tell it apart from a later one that got the same number.
-func startTime(_ pid: Int32) -> Int {
-    var info = kinfo_proc()
-    var length = MemoryLayout<kinfo_proc>.stride
-    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-    guard sysctl(&name, 4, &info, &length, nil, 0) == 0, length > 0 else { return 0 }
-    return Int(info.kp_proc.p_starttime.tv_sec)
-}
-
 func brewPath() -> String? {
     ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].first(where: FileManager.default.isExecutableFile(atPath:))
 }
@@ -157,7 +148,6 @@ func readTools() -> [Tool]? {
     guard let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
         .first(where: FileManager.default.isExecutableFile(atPath:)) else { return nil }
     let prefix = String(brew.dropLast("/bin/brew".count))
-    setenv("HOMEBREW_NO_AUTO_UPDATE", "1", 1)
     let data = Data(run(brew, ["info", "--json=v2", "--installed"]).utf8)
     guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let formulae = root["formulae"] as? [[String: Any]] else { return nil }
@@ -248,9 +238,9 @@ func run(_ tool: String, _ args: [String]) -> String {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: tool)
     p.arguments = args
-    var env = ProcessInfo.processInfo.environment
-    env["LC_ALL"] = "C"
-    p.environment = env
+    var extra = ["LC_ALL": "C"]
+    if tool.hasSuffix("/brew") { extra["HOMEBREW_NO_AUTO_UPDATE"] = "1" }
+    p.environment = toolEnvironment(extra)
     let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
@@ -335,10 +325,8 @@ final class Model: ObservableObject {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: brew)
             process.arguments = tool.removeArguments
-            var env = ProcessInfo.processInfo.environment
-            env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
-            env["HOMEBREW_NO_AUTOREMOVE"] = "1"      // remove only what was asked
-            process.environment = env
+            process.environment = toolEnvironment(["HOMEBREW_NO_AUTO_UPDATE": "1",
+                                                   "HOMEBREW_NO_AUTOREMOVE": "1"])   // remove only what was asked
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
