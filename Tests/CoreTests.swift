@@ -1,0 +1,113 @@
+import Foundation
+
+@main enum CoreTests {
+    static func main() throws {
+        mcpHome = CommandLine.arguments[1]
+        let fm = FileManager.default
+        func write(_ file: String, _ text: String) throws {
+            let p = mcpHome + "/" + file
+            try fm.createDirectory(atPath: (p as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try text.write(toFile: p, atomically: true, encoding: .utf8)
+        }
+        var failures = 0
+        func check(_ ok: Bool, _ what: String) { print(ok ? "PASS" : "FAIL", what); if !ok { failures += 1 } }
+
+        try write(".claude.json", #"{"keep": 1, "mcpServers": {"io.x/local": {"command":"npx","args":["-y","pkg"],"env":{"KEY":"a\"b\\c"}}, "web": {"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer t"}}}}"#)
+        try write(".codex/config.toml", "model = \"m\"\n\n[mcp_servers.old]\ncommand = \"node\"\nargs = [\n  \"a.js\",\n  'b',\n]\n\n[mcp_servers.old.env]\nA = \"1\"\n\n[other]\ncommand = \"no\"\n")
+        try write(".config/opencode/opencode.jsonc", "{\n // mine\n \"theme\": \"x//y\",\n}\n")
+
+        func client(_ n: String, _ s: Style, _ f: String) -> Client { Client(name: n, style: s, file: f) }
+        let claude = client("c", .claude, ".claude.json")
+        let codex = client("x", .codex, ".codex/config.toml")
+        let open = client("o", .opencode, ".config/opencode/opencode.jsonc")
+        let desk = client("d", .desktop, "desk/config.json")
+        let gem = client("g", .gemini, "gem/settings.json")
+        let code = client("v", .vscode, "code/mcp.json")
+
+        let from = try servers(of: claude)
+        check(from.map(\.name) == ["io.x/local", "web"], "reads Claude servers")
+        let old = try servers(of: codex)
+        check(old.count == 1 && old[0].args == ["a.js", "b"] && old[0].env == ["A": "1"], "reads Codex multi-line args and env")
+
+        for target in [codex, open, gem, code] {
+            check(try add(from, to: target) == 2, "adds two to \(target.name)")
+            let got = try servers(of: target).filter { $0.name == "local" || $0.name == "web" }
+            check(got.count == 2 && got[0].command == "npx" && got[0].args == ["-y", "pkg"] && got[0].env["KEY"] == "a\"b\\c"
+                  && got[1].url == "https://example.com/mcp" && got[1].headers["Authorization"] == "Bearer t",
+                  "round trip is exact in \(target.name)")
+            check(try add(from, to: target) == 0, "second copy adds nothing in \(target.name)")
+        }
+        check(try add(from, to: desk) == 1, "desktop takes only the local server")
+        check(try servers(of: codex).contains { $0.name == "old" }, "Codex keeps its own server")
+        check(try String(contentsOfFile: mcpHome + "/.codex/config.toml", encoding: .utf8).hasPrefix("model = \"m\""), "Codex file text kept")
+        check(try readJSON(mcpHome + "/.config/opencode/opencode.jsonc")["theme"] as? String == "x//y", "other settings kept")
+        check(fm.fileExists(atPath: mcpHome + "/.codex/config.toml.macmonitor-backup"), "backup made")
+
+        // edit and delete
+        try write("e/config.toml", "model = \"m\"\n\n[mcp_servers.a]\ncommand = \"node\"\nargs = [\n  \"[x]\",\n]\nstartup_timeout_sec = 5\n\n[mcp_servers.a.env]\nK = \"1\"\n\n[mcp_servers.a.tools.t]\napproval_mode = \"auto\"\n\n[mcp_servers.b]\nurl = \"https://b.example/mcp\"\n\n[other]\nz = 1\n")
+        let e = client("e", .codex, "e/config.toml")
+        var a = try servers(of: e)[0]
+        a.command = "npx"; a.args = ["-y"]; a.env = ["K": "2"]
+        try update(a, in: e)
+        var text = try String(contentsOfFile: mcpHome + "/e/config.toml", encoding: .utf8)
+        let after = try servers(of: e)
+        check(after.count == 2 && after[0].command == "npx" && after[0].args == ["-y"] && after[0].env == ["K": "2"], "edit Codex server")
+        check(text.contains("startup_timeout_sec = 5") && text.contains("approval_mode") && text.contains("[other]\nz = 1"), "edit keeps other settings")
+        try remove("a", from: e)
+        text = try String(contentsOfFile: mcpHome + "/e/config.toml", encoding: .utf8)
+        check(try servers(of: e).map(\.name) == ["b"] && !text.contains("mcp_servers.a") && text.contains("model = \"m\"") && text.contains("[other]"), "delete Codex server only")
+
+        try write("j/mcp.json", #"{"keep":2,"servers":{"a":{"type":"stdio","command":"x","args":[],"env":{"K":"1"},"gallery":"g"},"b":{"type":"sse","url":"https://b.example"}}}"#)
+        let j = client("j", .vscode, "j/mcp.json")
+        var ja = try servers(of: j)[0]
+        ja.command = nil; ja.args = []; ja.env = [:]; ja.url = "https://a.example"
+        try update(ja, in: j)
+        let raw = (try readJSON(mcpHome + "/j/mcp.json")["servers"] as! [String: Any])["a"] as! [String: Any]
+        check(raw["command"] == nil && raw["env"] == nil && raw["gallery"] as? String == "g" && raw["type"] as? String == "http", "edit local to online in JSON")
+        try remove("a", from: j)
+        check(try servers(of: j).map(\.name) == ["b"] && readJSON(mcpHome + "/j/mcp.json")["keep"] as? Int == 2, "delete JSON server only")
+
+        try write("p/.claude.json", #"{"projects":{"/w":{"x":1,"mcpServers":{"f":{"command":"y"}}}}}"#)
+        let proj = Client(name: "p", style: .claude, file: "p/.claude.json", project: "/w")
+        try remove("f", from: proj)
+        check(try servers(of: proj).isEmpty && ((readJSON(mcpHome + "/p/.claude.json")["projects"] as! [String: Any])["/w"] as! [String: Any])["x"] as? Int == 1, "delete from one project")
+
+        // testing a local server, and listing tools
+        var ok = Server(name: "ok"); ok.command = "/bin/sh"; ok.args = ["-c", "read x; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'"]
+        check(test(ok, wait: 5).ok, "working server passes")
+        var quiet = Server(name: "q"); quiet.command = "/bin/sh"; quiet.args = ["-c", "exit 0"]
+        check(!test(quiet, wait: 5).ok, "server that exits fails")
+        var missing = Server(name: "m"); missing.command = "no-such-command-xyz"
+        check(!test(missing, wait: 5).ok, "missing command fails")
+
+        try write("cli/lib/node_modules/@a/b/run.js", "x")
+        try write("cli/Cellar/thing/1.0/bin/thing", "x")
+        try write("cli/bin/solo", "x")
+        let base = mcpHome + "/cli"
+        for f in ["lib/node_modules/@a/b/run.js", "Cellar/thing/1.0/bin/thing", "bin/solo"] {
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: base + "/" + f)
+        }
+        try fm.createSymbolicLink(atPath: base + "/bin/b", withDestinationPath: base + "/lib/node_modules/@a/b/run.js")
+        try fm.createSymbolicLink(atPath: base + "/bin/thing", withDestinationPath: base + "/Cellar/thing/1.0/bin/thing")
+        let tools = readCLITools(home: mcpHome, folders: [base + "/bin"])
+        check(tools.map { "\($0.source.rawValue):\($0.name)" } == ["npm:@a/b", "Other:solo", "Brew:thing"], "CLI tools sorted by source")
+
+        // rename
+        try write("r/config.toml", "[mcp_servers.a]\nurl = \"https://a.example\"\n\n[mcp_servers.a.tools.t]\napproval_mode = \"auto\"\n\n[mcp_servers.b]\nurl = \"https://b.example\"\n")
+        let r = client("r", .codex, "r/config.toml")
+        try rename("a", to: "c", in: r)
+        let rt = try String(contentsOfFile: mcpHome + "/r/config.toml", encoding: .utf8)
+        check(try servers(of: r).map(\.name) == ["b", "c"] && rt.contains("[mcp_servers.c.tools.t]") && !rt.contains("mcp_servers.a"), "rename Codex server with its sub-tables")
+        check((try? rename("c", to: "b", in: r)) == nil, "rename never replaces another server")
+        try write("rj/mcp.json", #"{"servers":{"a":{"command":"x","gallery":"g"}}}"#)
+        let rj = client("rj", .vscode, "rj/mcp.json")
+        try rename("a", to: "z", in: rj)
+        check((try readJSON(mcpHome + "/rj/mcp.json")["servers"] as! [String: Any]).keys.sorted() == ["z"], "rename JSON server")
+
+        try write("bad/mcp.json", "{ broken")
+        let bad = client("b", .claude, "bad/mcp.json")
+        check((try? add(from, to: bad)) == nil, "broken file is refused")
+        check(try String(contentsOfFile: mcpHome + "/bad/mcp.json", encoding: .utf8) == "{ broken", "broken file untouched")
+        print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
+    }
+}
