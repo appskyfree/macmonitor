@@ -3,6 +3,7 @@ import SwiftUI
 final class CLIModel: ObservableObject {
     static let shared = CLIModel()
     @Published var tools: [CLITool] = []
+    @Published var loaded = false
     @Published var show: CLITool.Source?
     @Published var search = ""
     @Published var ask: CLITool?
@@ -12,7 +13,7 @@ final class CLIModel: ObservableObject {
     func load() {
         DispatchQueue.global().async {
             let tools = readCLITools()
-            DispatchQueue.main.async { self.tools = tools }
+            DispatchQueue.main.async { self.tools = tools; self.loaded = true }
         }
     }
 
@@ -111,6 +112,7 @@ struct CLIView: View {
                 }
             }
         }
+        .overlay { if !model.loaded { ProgressView("Looking for your tools…") } }
         .onAppear { model.load() }
         .confirmationDialog("Remove \(model.ask?.name ?? "tool")?", isPresented: Binding(
             get: { model.ask != nil }, set: { if !$0 { model.ask = nil } }), presenting: model.ask) { tool in

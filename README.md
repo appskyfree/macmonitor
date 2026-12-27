@@ -1,4 +1,6 @@
-# Mac Monitor
+# Devyard
+
+Previously called Mac Monitor.
 
 A small native Mac app that shows why your Mac is slow or full, and lets you do something about it.
 
@@ -70,12 +72,12 @@ No Git? Press **Code → Download ZIP** on GitHub, unzip it, and `cd` into the f
 sh build.sh
 ```
 
-It takes a minute or two and ends with `Installed /Applications/Mac Monitor.app`.
+It takes a minute or two and ends with `Installed /Applications/Devyard.app`.
 
 **4. Open it:**
 
 ```sh
-open "/Applications/Mac Monitor.app"
+open "/Applications/Devyard.app"
 ```
 
 To start it when you log in, use the menu bar icon → **Open at login**.
@@ -93,13 +95,17 @@ The app is signed only on your own machine, so macOS asks for folder permissions
 
 ### Uninstall
 
-Turn off **Open at login** if you turned it on, quit the app, and move `/Applications/Mac Monitor.app` to the Trash.
+Turn off **Open at login** if you turned it on, quit the app, and move `/Applications/Devyard.app` to the Trash.
 
 ### Tests
 
 ```sh
 sh test.sh
 ```
+
+## Release
+
+To make a signed and notarized download, create a **Developer ID Application** certificate, save a notarization sign-in as `appnotary` with `xcrun notarytool store-credentials`, then run `sh release.sh`.
 
 ## Safety
 
@@ -115,4 +121,4 @@ This app can stop processes, move files to the Trash, uninstall tools and change
 
 [MIT](LICENSE)
 
-Product names belong to their owners. This project is not affiliated with them.
+Made by Sky Free Research Solutions LLC. Product names belong to their owners. This project is not affiliated with them.

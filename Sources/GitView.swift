@@ -19,8 +19,15 @@ final class GitModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             let accounts = readGitAccounts()
             DispatchQueue.main.async { self.accounts = accounts }
-            let repos = findRepos(in: NSHomeDirectory(), includePrivate: everywhere).map(readRepo)
-                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            let paths = findRepos(in: NSHomeDirectory(), includePrivate: everywhere)
+                .sorted { ($0 as NSString).lastPathComponent.localizedCaseInsensitiveCompare(($1 as NSString).lastPathComponent) == .orderedAscending }
+            var repos: [Repo] = []
+            for path in paths {
+                repos.append(readRepo(path))
+                let soFar = repos
+                // a refresh keeps the old list on screen until the new one is complete
+                DispatchQueue.main.async { if !self.loaded { self.repos = soFar } }
+            }
             DispatchQueue.main.async { self.repos = repos; self.loading = false; self.loaded = true }
         }
     }
@@ -73,7 +80,10 @@ struct GitView: View {
             } else {
                 List(shown) { repo in row(repo) }
                     .overlay {
-                        if shown.isEmpty && model.loaded && !model.loading { Text("No repositories to show").foregroundStyle(.secondary) }
+                        if shown.isEmpty {
+                            if model.loading { ProgressView("Looking for your repositories…") }
+                            else if model.loaded { Text("No repositories to show").foregroundStyle(.secondary) }
+                        }
                     }
             }
             if !model.includePrivate {

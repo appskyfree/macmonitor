@@ -1179,7 +1179,7 @@ struct WidgetView: View {
         VStack(spacing: 12) {
             HStack(spacing: 6) {
                 Image(systemName: "gauge.medium").foregroundStyle(.blue)
-                Text("Mac Monitor").font(.system(size: 12, weight: .semibold))
+                Text("Devyard").font(.system(size: 12, weight: .semibold))
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Hide widget")
@@ -1219,7 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 660),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Mac Monitor"
+        window.title = "Devyard"
         window.contentViewController = NSHostingController(rootView: ContentView())
         window.setContentSize(NSSize(width: 920, height: 660))
         window.isReleasedWhenClosed = false
@@ -1251,7 +1251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if UserDefaults.standard.object(forKey: "widget") as? Bool ?? true { widget.orderFrontRegardless() }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName: "gauge.medium", accessibilityDescription: "Mac Monitor")
+        status.button?.image = NSImage(systemSymbolName: "gauge.medium", accessibilityDescription: "Devyard")
         status.button?.imagePosition = .imageLeading
         let menu = NSMenu()
         menu.delegate = self
@@ -1269,7 +1269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func makeMainMenu() {
         let bar = NSMenu()
         let app = NSMenu()
-        app.addItem(withTitle: "Quit Mac Monitor", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "Quit Devyard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -1296,12 +1296,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Memory used \(100 - model.memoryFree)%", nil)
         add("Disk free \(size(model.diskFree))", nil)
         menu.addItem(.separator())
-        add("Open Mac Monitor", #selector(showWindow))
+        add("Open Devyard", #selector(showWindow))
         add("Free memory…", #selector(freeMemory))
         add("Show widget", #selector(toggleWidget), widget.isVisible)
         add("Open at login", #selector(toggleLogin), SMAppService.mainApp.status == .enabled)
         menu.addItem(.separator())
-        add("Quit Mac Monitor", #selector(quit))
+        add("Quit Devyard", #selector(quit))
     }
 
     @objc func showWindow() {
@@ -1333,7 +1333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
             else { try SMAppService.mainApp.register() }
         } catch {
-            model.message = "macOS did not change the login setting. Add Mac Monitor in System Settings, General, Login Items."
+            model.message = "macOS did not change the login setting. Add Devyard in System Settings, General, Login Items."
             showWindow()
         }
     }
