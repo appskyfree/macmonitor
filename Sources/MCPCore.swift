@@ -23,7 +23,10 @@ struct Server: Identifiable {
             if hide { hide = false; return "•••" }
             let secret = word.range(of: "key|token|secret|password|authorization|bearer", options: [.regularExpression, .caseInsensitive]) != nil
             if secret && word.hasPrefix("-") && !word.contains("=") { hide = true; return word }
-            if secret || word.hasPrefix("sk-") || word.contains("://") && word.contains("@") { return "•••" }
+            // a long mix of letters and digits that is not a path or a package is treated as a key
+            let random = word.count >= 20 && !word.contains("/") && !word.contains("@") && !word.hasPrefix("-")
+                && word.contains(where: \.isNumber) && word.contains(where: \.isLetter)
+            if secret || random || word.hasPrefix("sk-") || word.contains("://") && (word.contains("@") || word.contains("?")) { return "•••" }
             return word
         }
         let names = env.keys.sorted().joined(separator: ", ")
@@ -280,7 +283,8 @@ func entry(_ s: Server, _ style: Style) -> [String: Any] {
 func save(_ data: Data, to path: String) throws {
     let fm = FileManager.default
     let exists = fm.fileExists(atPath: path)
-    let mode = (try? fm.attributesOfItem(atPath: path))?[.posixPermissions] ?? 0o600
+    // a settings file can hold keys, so after a change only you can read it
+    let mode = ((try? fm.attributesOfItem(atPath: path))?[.posixPermissions] as? Int ?? 0o600) & 0o700
     try fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
     if exists {
         let backup = path + ".macmonitor-backup"
@@ -504,6 +508,15 @@ func helloAnswer(_ text: String) -> Bool? {
     return nil
 }
 
+/// When a process started, to tell it apart from a later one that got the same number. 0 when it has ended.
+func startTime(_ pid: Int32) -> Int {
+    var info = kinfo_proc()
+    var length = MemoryLayout<kinfo_proc>.stride
+    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&name, 4, &info, &length, nil, 0) == 0, length > 0 else { return 0 }
+    return Int(info.kp_proc.p_starttime.tv_sec) * 1_000_000 + Int(info.kp_proc.p_starttime.tv_usec)
+}
+
 /// Ends a program and whatever it started.
 func stopTree(_ process: Process) {
     guard process.isRunning else { return }
@@ -517,11 +530,12 @@ func stopTree(_ process: Process) {
         p.waitUntilExit()
         return found.split(separator: "\n").compactMap { Int32($0) }.flatMap { children($0) + [$0] }
     }
-    let below = children(process.processIdentifier)
-    for pid in below { kill(pid, SIGTERM) }
+    let below = children(process.processIdentifier).map { (pid: $0, started: startTime($0)) }
+    for child in below { kill(child.pid, SIGTERM) }
     process.terminate()
     DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-        for pid in below { kill(pid, SIGKILL) }
+        // only the very same processes: a number can be given to a new one in the meantime
+        for child in below where child.started != 0 && startTime(child.pid) == child.started { kill(child.pid, SIGKILL) }
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
 }

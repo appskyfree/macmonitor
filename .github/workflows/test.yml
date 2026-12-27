@@ -1,0 +1,22 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run tests
+        run: sh test.sh
+      - name: Check that the app compiles
+        run: swiftc -parse-as-library -target "$(uname -m)-apple-macos15.0" Sources/*.swift -o /tmp/MacMonitor

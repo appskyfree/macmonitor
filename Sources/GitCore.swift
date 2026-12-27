@@ -76,13 +76,19 @@ func gitOutput(_ arguments: [String], both: Bool = false) -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
-/// Settings in a repository that can make Git start a program. A copied or unpacked folder can carry them.
+/// Settings known to be harmless when reading a repository. Hooks and fsmonitor are switched off on the command line.
+private let harmlessSettings = "^(core\\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode"
+    + "|symlinks|autocrlf|eol|safecrlf|quotepath|longpaths|fsmonitor|hookspath|untrackedcache)"
+    + "|remote\\..+\\.(url|pushurl|fetch|push|prune|tagopt|mirror|gh-resolved)"
+    + "|branch\\..+|submodule\\..+|(user|pull|push|fetch|init|gc|gui|lfs|advice|color)\\..+"
+    + "|merge\\.(ff|conflictstyle))$"
+
+/// A copied or unpacked folder can carry settings that make Git start a program. Anything not known
+/// to be harmless counts, and so does a repository whose settings cannot be read.
 func canRunPrograms(_ path: String) -> Bool {
-    let keys = gitOutput(["git", "-C", path, "config", "--local", "--no-includes", "--name-only", "--list"]).lowercased()
-    return keys.split(separator: "\n").contains { key in
-        ["filter.", "include.", "includeif.", "extensions.worktreeconfig"]
-            .contains { key.hasPrefix($0) }
-    }
+    let keys = gitOutput(["git", "-C", path, "config", "--local", "--no-includes", "--name-only", "--list"])
+        .lowercased().split(separator: "\n")
+    return keys.isEmpty || keys.contains { $0.range(of: harmlessSettings, options: .regularExpression) == nil }
 }
 
 /// Only reads. A repository whose settings could run a program is listed but not looked into.
