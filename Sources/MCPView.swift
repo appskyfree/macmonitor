@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct CopyAsk {
     let servers: [Server]
@@ -26,6 +27,8 @@ final class MCPModel: ObservableObject {
     @Published var formResult: (ok: Bool, message: String)?
     @Published var signIns: [String: String] = [:]     // Codex server name → auth status
     @Published var connecting: [String: Process] = [:]
+    @Published var listed: [String: String] = [:]     // "app/server" → status, for OpenCode and Kilo
+    @Published var links: [String: URL] = [:]         // sign-in pages waiting for you
 
     // the add / edit form
     @Published var editing: Editing?
@@ -40,20 +43,29 @@ final class MCPModel: ObservableObject {
     @Published var showKeys = false
     @Published var formError = ""
 
+    private let reading = DispatchQueue(label: "mcp.read", qos: .userInitiated)
+
     var targets: [Client] { groups.map(\.client).filter(\.canReceive) }
     var group: (client: Client, servers: [Server], error: String)? {
         groups.first { $0.client.name == selected } ?? groups.first
     }
 
+    /// Read away from the screen thread: macOS can hold up a read of another app's files.
     func load() {
-        groups = clients().map { client in
-            do { return (client, try servers(of: client), "") }
-            catch {
-                return (client, [], "The settings of \(client.name) could not be read because the file is not valid. Open it and fix it first.")
+        reading.async {
+            let found: [(client: Client, servers: [Server], error: String)] = clients().map { client in
+                do { return (client, try servers(of: client), "") }
+                catch {
+                    return (client, [], "The settings of \(client.name) could not be read because the file is not valid. Open it and fix it first.")
+                }
             }
-        }
-        if !groups.contains(where: { $0.client.name == selected }) {
-            selected = (groups.first { !$0.servers.isEmpty } ?? groups.first)?.client.name ?? ""
+            DispatchQueue.main.async {
+                self.groups = found
+                self.loadListed()
+                if !found.contains(where: { $0.client.name == self.selected }) {
+                    self.selected = (found.first { !$0.servers.isEmpty } ?? found.first)?.client.name ?? ""
+                }
+            }
         }
     }
 
@@ -64,12 +76,24 @@ final class MCPModel: ObservableObject {
         }
     }
 
+    /// Asks OpenCode and Kilo which of their servers are signed in.
+    func loadListed() {
+        for group in groups where ["OpenCode", "Kilo"].contains(group.client.name) && !group.servers.isEmpty {
+            let app = group.client.name, names = group.servers.map(\.name)
+            guard let tool = loginTool(group.client) else { continue }
+            DispatchQueue.global().async {
+                let found = toolSignIns(tool, names: names)
+                DispatchQueue.main.async { for (name, status) in found { self.listed[app + "/" + name] = status } }
+            }
+        }
+    }
+
     /// How this server proves who you are: the words shown, and their symbol.
     func signIn(_ server: Server, _ client: Client) -> (text: String, icon: String) {
         if !server.headers.isEmpty { return ("API key", "key") }
         if server.url == nil { return server.env.isEmpty ? ("No key needed", "minus.circle") : ("API key", "key") }
-        if client.name == "Codex" {
-            switch signIns[server.name] {
+        if ["Codex", "OpenCode", "Kilo"].contains(client.name) {
+            switch client.name == "Codex" ? signIns[server.name] : listed[client.name + "/" + server.name] {
             case "o_auth": return ("Signed in with browser", "person.crop.circle.badge.checkmark")
             case "not_logged_in": return ("Not signed in", "person.crop.circle.badge.xmark")
             case "bearer_token": return ("API key", "key")
@@ -84,28 +108,58 @@ final class MCPModel: ObservableObject {
         guard let client = group?.client, let tool = loginTool(client) else { return }
         let id = key(server), process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [tool, "mcp", "login", server.name]
+        // OpenCode and Kilo may only print the sign-in page, so it is read and opened here
+        let opensHere = client.name == "OpenCode" || client.name == "Kilo"
+        let verb = opensHere ? "auth" : "login"
+        // OpenCode skips servers saved in its old layout, so move them before signing in
+        if client.name == "OpenCode" {
+            do { try changeJSON(client) { _ in } }
+            catch { message = "The sign-in could not start because the settings file of OpenCode could not be changed."; return }
+        }
+        process.arguments = [tool, "mcp", verb, server.name]
         process.environment = toolEnvironment()
         if let folder = client.project { process.currentDirectoryURL = URL(fileURLWithPath: folder) }
         // the input stays open, so a command that waits for the browser is not cut off
         process.standardInput = Pipe()
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        if opensHere {
+            process.currentDirectoryURL = URL(fileURLWithPath: client.project ?? NSHomeDirectory())
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            var text = ""
+            var opened = false
+            output.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil; return }
+                if opened { return }   // keep reading so the command is never blocked
+                text += String(decoding: data, as: UTF8.self)
+                guard let url = signInLink(text) else { return }
+                opened = true
+                DispatchQueue.main.async { self.links[id] = url; NSWorkspace.shared.open(url) }
+            }
+        }
         process.terminationHandler = { done in
             DispatchQueue.main.async {
+                self.links[id] = nil
                 guard self.connecting.removeValue(forKey: id) != nil else { return }   // cancelled
                 self.message = done.terminationStatus == 0
                     ? "\(server.name) is now signed in for \(client.name). Restart it if the server does not show."
-                    : "\(server.name) was not signed in. Finish the sign-in in your browser, or run \(tool) mcp login \(server.name) in Terminal."
+                    : "\(server.name) was not signed in. Finish the sign-in in your browser, or press Connect to try again."
                 self.loadSignIns()
+                self.loadListed()
+                // the app connects a moment after the sign-in ends, so look again
+                for wait in [3.0, 8.0] { DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.loadListed() } }
             }
         }
-        do { try process.run() } catch { message = "The sign-in could not start because \(tool) is not installed."; return }
+        do { try process.run() } catch { message = "The sign-in could not start because the \(client.name) command was not found."; return }
         connecting[id] = process
         DispatchQueue.main.asyncAfter(deadline: .now() + 180) { if process.isRunning { process.terminate() } }
     }
 
     func cancelConnect(_ server: Server) {
+        links[key(server)] = nil
         connecting.removeValue(forKey: key(server))?.terminate()
     }
 
@@ -274,6 +328,14 @@ struct MCPView: View {
         }
     }
 
+    /// A browser sign-in has no key to add, so say what "needs a key" really means for it.
+    func shownResult(_ result: (ok: Bool, message: String)?, _ way: String) -> (ok: Bool, message: String)? {
+        guard let result, result.message == needsKey else { return result }
+        if way == "Signed in with browser" { return (true, "Online, and you are signed in.") }
+        if way == "Not signed in" { return (false, "Online. Press Connect to sign in.") }
+        return result
+    }
+
     func row(_ server: Server, _ client: Client) -> some View {
         let id = model.key(server), way = model.signIn(server, client)
         let canConnect = server.url != nil && server.headers.isEmpty && loginTool(client) != nil
@@ -291,7 +353,7 @@ struct MCPView: View {
                     Text("\(way.text)  ·  \(server.url.flatMap { URL(string: $0)?.host } ?? (((server.command ?? "") as NSString).lastPathComponent + " on this Mac"))")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let result = model.results[id] {
+                if let result = shownResult(model.results[id], way.text) {
                     HStack(spacing: 8) {
                         resultText(result)
                         if result.message == needsKey {
@@ -305,8 +367,11 @@ struct MCPView: View {
             Spacer()
             if model.connecting[id] != nil {
                 ProgressView().controlSize(.small)
+                if let url = model.links[id] {
+                    Button("Open sign-in page") { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+                }
                 Button("Cancel") { model.cancelConnect(server) }.help("Finish the sign-in in your browser")
-            } else if canConnect && signedOut {
+            } else if canConnect && (signedOut || (["OpenCode", "Kilo"].contains(client.name) && way.text == "No key saved")) {
                 Button("Connect") { model.connect(server) }.buttonStyle(.borderedProminent)
             }
             if model.testing.contains(id) { ProgressView().controlSize(.small) }
@@ -401,6 +466,11 @@ struct MCPView: View {
             }
         }
         .onAppear { model.load(); model.loadSignIns() }
+        // coming back from the browser: sign-ins may have changed
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.loadListed()
+            model.loadSignIns()
+        }
         .sheet(item: $model.editing) { form($0) }
         .confirmationDialog("Copy to \(model.ask?.target.name ?? "app")?", isPresented: Binding(
             get: { model.ask != nil }, set: { if !$0 { model.ask = nil } }), presenting: model.ask) { ask in

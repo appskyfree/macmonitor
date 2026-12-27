@@ -1,8 +1,10 @@
 import Foundation
+import Network
 
 @main enum CoreTests {
     static func main() throws {
         mcpHome = CommandLine.arguments[1]
+        openCodeCLI = mcpHome + "/opencode-cli"   // no version file yet, so the older layout
         let fm = FileManager.default
         func write(_ file: String, _ text: String) throws {
             let p = mcpHome + "/" + file
@@ -122,6 +124,44 @@ import Foundation
         check(findRepos(in: tree, includePrivate: true).count == 2, "private folders included on request")
         let repo = readRepo(tree + "/app")
         check(repo.branch == "main" && repo.changes == 1 && !repo.published, "repository status read")
+        // an online server that answers and then keeps the connection open must not make Test wait
+        let listener = try NWListener(using: .tcp, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"result\":{}}\n\n"
+                connection.send(content: Data(answer.utf8), completion: .idempotent)
+            }
+        }
+        listener.start(queue: .global())
+        _ = ready.wait(timeout: .now() + 5)
+        var streaming = Server(name: "stream")
+        streaming.url = "http://127.0.0.1:\(listener.port?.rawValue ?? 0)/mcp"
+        let began = Date()
+        check(test(streaming).ok && -began.timeIntervalSinceNow < 5, "open connection does not delay the test")
+        listener.cancel()
+        // OpenCode 2 layout: old entries are moved into mcp.servers, nothing else is lost
+        try write("opencode-cli.version", "2.6.6")
+        try write("oc2/opencode.json", #"{"theme":"t","mcp":{"timeout":5,"Old":{"type":"remote","url":"https://example.com/a","enabled":true}}}"#)
+        let new = Client(name: "OpenCode", style: .opencode, file: "oc2/opencode.json")
+        var extra = Server(name: "New"); extra.url = "https://example.com/b"
+        try add([extra], to: new)
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: mcpHome + "/oc2/opencode.json"))) as! [String: Any]
+        let mcp = saved["mcp"] as! [String: Any], nested = mcp["servers"] as! [String: [String: Any]]
+        check(Set(nested.keys) == ["Old", "New"] && mcp["Old"] == nil && mcp["timeout"] != nil && saved["theme"] != nil, "OpenCode 2 layout written")
+        check(nested.values.allSatisfy { $0["enabled"] == nil }, "OpenCode 2 has no enabled flag")
+        check(try servers(of: new).map(\.name) == ["New", "Old"], "OpenCode 2 layout read")
+        try remove("Old", from: new)
+        check(try servers(of: new).map(\.name) == ["New"], "OpenCode 2 delete")
+        // sign-in pages and statuses printed by OpenCode and Kilo
+        check(signInLink("\u{1b}[90m  https://example.com/authorize?a=1&b=2\u{1b}[0m\n")?.query == "a=1&b=2", "sign-in page found")
+        check(signInLink("  https://example.com/authorize?a=1") == nil, "half a line is not opened")
+        check(signInLink("http://example.com/authorize?a=1\n") == nil, "only https is opened")
+        check(signInLink("https://example.com/mcp\n") == nil, "a server address is not a sign-in page")
+        let states = listedSignIns("● ⚠ A needs authentication\n● ✓ B connected\n● ✗ C failed\n", names: ["A", "B", "C"])
+        check(states == ["A": "not_logged_in", "B": "o_auth"], "statuses read")
         print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
     }
 }

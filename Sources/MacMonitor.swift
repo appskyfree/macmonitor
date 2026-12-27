@@ -689,13 +689,23 @@ struct InfoButton: View {
 
 func isCodingSession(_ path: String) -> Bool { path.contains("/claude-code") && path.hasSuffix("/claude") }
 
+/// Looking an icon up is slow enough to matter when the list redraws every few seconds, so keep each one.
+let iconCache = NSCache<NSString, NSImage>()
+
+func appIcon(_ app: String) -> NSImage {
+    if let icon = iconCache.object(forKey: app as NSString) { return icon }
+    let icon = NSWorkspace.shared.icon(forFile: app)
+    iconCache.setObject(icon, forKey: app as NSString)
+    return icon
+}
+
 struct AppIcon: View {
     let path: String
     var body: some View {
         if isCodingSession(path) {
             Image(systemName: "terminal").font(.system(size: 17)).frame(width: 26, height: 26).foregroundStyle(.secondary)
         } else if let r = path.range(of: ".app/") {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: String(path[..<r.lowerBound]) + ".app"))
+            Image(nsImage: appIcon(String(path[..<r.lowerBound]) + ".app"))
                 .resizable().frame(width: 26, height: 26)
         } else {
             Image(systemName: "gearshape").frame(width: 26, height: 26).foregroundStyle(.secondary)
