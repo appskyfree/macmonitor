@@ -93,6 +93,14 @@ func readJSON(_ path: String) throws -> [String: Any] {
     return root
 }
 
+var openCodeCLI = "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
+
+/// OpenCode 2 and later keeps servers in mcp.servers and ignores the older layout.
+func openCodeIsNew() -> Bool {
+    let version = (try? String(contentsOfFile: openCodeCLI + ".version", encoding: .utf8)) ?? ""
+    return (Int(version.split(separator: ".").first ?? "") ?? 0) >= 2
+}
+
 func jsonKey(_ style: Style) -> String {
     switch style {
     case .opencode: return "mcp"
@@ -111,7 +119,11 @@ func servers(of client: Client) throws -> [Server] {
     if let project = client.project {
         root = ((root["projects"] as? [String: Any])?[project] as? [String: Any]) ?? [:]
     }
-    let entries = root[jsonKey(client.style)] as? [String: Any] ?? [:]
+    var entries = root[jsonKey(client.style)] as? [String: Any] ?? [:]
+    if client.style == .opencode, let nested = entries["servers"] as? [String: Any] {
+        entries["servers"] = nil
+        entries.merge(nested) { _, new in new }
+    }
     return entries.compactMap { name, value -> Server? in
         guard let e = value as? [String: Any] else { return nil }
         var s = Server(name: name)
@@ -265,7 +277,24 @@ func changeJSON(_ client: Client, _ change: (inout [String: Any]) throws -> Void
     func apply(_ holder: inout [String: Any]) throws {
         if let old = holder[key], !(old is [String: Any]) { throw ClientError(message: "The settings file is not in the expected format.") }
         var entries = holder[key] as? [String: Any] ?? [:]
-        try change(&entries)
+        if client.name == "OpenCode" && (entries["servers"] is [String: Any] || openCodeIsNew()) {
+            var nested = entries["servers"] as? [String: Any] ?? [:]
+            // move servers saved in the old layout; other settings stay where they are
+            for (name, value) in entries where name != "servers" {
+                guard var old = value as? [String: Any], old["type"] != nil || old["command"] != nil || old["url"] != nil else { continue }
+                old["disabled"] = (old["enabled"] as? Bool) == false ? true : nil
+                old["enabled"] = nil
+                if nested[name] == nil { nested[name] = old }
+                entries[name] = nil
+            }
+            try change(&nested)
+            for (name, value) in nested {
+                if var e = value as? [String: Any], e["enabled"] != nil { e["enabled"] = nil; nested[name] = e }
+            }
+            entries["servers"] = nested
+        } else {
+            try change(&entries)
+        }
         holder[key] = entries
     }
     if let project = client.project {
@@ -421,6 +450,37 @@ let needsKey = "Online. Add an API key to test it fully."
 
 let hello = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mac-monitor","version":"1.0"}}}"#
 
+/// Collects an online server's answer and stops as soon as it has arrived.
+/// Some servers keep the connection open afterwards, so waiting for the end would look like a freeze.
+final class ReplyReader: NSObject, URLSessionDataDelegate {
+    let done = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var code = 0
+    var text = ""
+    var failed = false
+    private var body = Data()
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        lock.lock(); code = status; lock.unlock()
+        completionHandler(.allow)
+        if !(200..<300).contains(status) { done.signal() }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock(); defer { lock.unlock() }
+        body.append(data)
+        text = String(decoding: body, as: UTF8.self)
+        if text.contains("\"result\"") || body.count > 1_000_000 { done.signal() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock(); failed = error != nil; lock.unlock()
+        done.signal()
+    }
+}
+
 /// Asks the server to start a session, the same first step an AI app takes. The reply text never includes keys.
 /// Blocks while waiting, so call it away from the main thread.
 func test(_ s: Server, wait: TimeInterval = 40) -> (ok: Bool, message: String) {
@@ -434,27 +494,24 @@ func test(_ s: Server, wait: TimeInterval = 40) -> (ok: Bool, message: String) {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         for (k, v) in s.headers { request.setValue(v, forHTTPHeaderField: k) }
-        var result = (false, "No answer within 15 seconds. Check the address and your internet.")
-        let task = URLSession.shared.dataTask(with: request) { data, response, error in
-            let body = String(decoding: data ?? Data(), as: UTF8.self)
-            if let code = (response as? HTTPURLResponse)?.statusCode {
-                switch code {
-                case 200..<300 where body.contains("\"result\""): result = (true, "Works. The server answered.")
-                case 401, 403:
-                    result = (false, s.headers.isEmpty
-                        ? needsKey
-                        : "The server refused the saved key (code \(code)). Edit it and check the key.")
-                case 404: result = (false, "Nothing was found at this address (code 404). Check the web address.")
-                default: result = (false, "The server answered with code \(code), not an MCP reply. Check the address.")
-                }
-            } else if error != nil {
-                result = (false, "The server could not be reached. Check the address and your internet.")
-            }
-            done.signal()
+        let reply = ReplyReader()
+        let session = URLSession(configuration: .ephemeral, delegate: reply, delegateQueue: nil)
+        session.dataTask(with: request).resume()
+        _ = reply.done.wait(timeout: .now() + 16)
+        session.invalidateAndCancel()
+        reply.lock.lock(); defer { reply.lock.unlock() }
+        if reply.text.contains("\"result\"") && (200..<300).contains(reply.code) { return (true, "Works. The server answered.") }
+        switch reply.code {
+        case 401, 403:
+            return (false, s.headers.isEmpty
+                ? needsKey
+                : "The server refused the saved key (code \(reply.code)). Edit it and check the key.")
+        case 404: return (false, "Nothing was found at this address (code 404). Check the web address.")
+        case 0:
+            return (false, reply.failed ? "The server could not be reached. Check the address and your internet."
+                                        : "No answer within 15 seconds. Check the address and your internet.")
+        default: return (false, "The server answered with code \(reply.code), not an MCP reply. Check the address.")
         }
-        task.resume()
-        if done.wait(timeout: .now() + 16) == .timedOut { task.cancel() }
-        return result
     }
     signal(SIGPIPE, SIG_IGN)
     let process = Process(), input = Pipe(), output = Pipe()
@@ -494,6 +551,7 @@ func loginTool(_ client: Client) -> String? {
     switch client.name {
     case "Codex": return "codex"
     case "Claude Code": return "claude"
+    case "OpenCode": return FileManager.default.isExecutableFile(atPath: openCodeCLI) ? openCodeCLI : "opencode"
     default: return client.project == nil ? nil : "claude"
     }
 }

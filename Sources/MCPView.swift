@@ -40,20 +40,28 @@ final class MCPModel: ObservableObject {
     @Published var showKeys = false
     @Published var formError = ""
 
+    private let reading = DispatchQueue(label: "mcp.read", qos: .userInitiated)
+
     var targets: [Client] { groups.map(\.client).filter(\.canReceive) }
     var group: (client: Client, servers: [Server], error: String)? {
         groups.first { $0.client.name == selected } ?? groups.first
     }
 
+    /// Read away from the screen thread: macOS can hold up a read of another app's files.
     func load() {
-        groups = clients().map { client in
-            do { return (client, try servers(of: client), "") }
-            catch {
-                return (client, [], "The settings of \(client.name) could not be read because the file is not valid. Open it and fix it first.")
+        reading.async {
+            let found: [(client: Client, servers: [Server], error: String)] = clients().map { client in
+                do { return (client, try servers(of: client), "") }
+                catch {
+                    return (client, [], "The settings of \(client.name) could not be read because the file is not valid. Open it and fix it first.")
+                }
             }
-        }
-        if !groups.contains(where: { $0.client.name == selected }) {
-            selected = (groups.first { !$0.servers.isEmpty } ?? groups.first)?.client.name ?? ""
+            DispatchQueue.main.async {
+                self.groups = found
+                if !found.contains(where: { $0.client.name == self.selected }) {
+                    self.selected = (found.first { !$0.servers.isEmpty } ?? found.first)?.client.name ?? ""
+                }
+            }
         }
     }
 
@@ -84,7 +92,13 @@ final class MCPModel: ObservableObject {
         guard let client = group?.client, let tool = loginTool(client) else { return }
         let id = key(server), process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [tool, "mcp", "login", server.name]
+        let verb = client.name == "OpenCode" ? "auth" : "login"
+        // OpenCode skips servers saved in its old layout, so move them before signing in
+        if client.name == "OpenCode" {
+            do { try changeJSON(client) { _ in } }
+            catch { message = "The sign-in could not start because the settings file of OpenCode could not be changed."; return }
+        }
+        process.arguments = [tool, "mcp", verb, server.name]
         process.environment = toolEnvironment()
         if let folder = client.project { process.currentDirectoryURL = URL(fileURLWithPath: folder) }
         // the input stays open, so a command that waits for the browser is not cut off
@@ -96,11 +110,11 @@ final class MCPModel: ObservableObject {
                 guard self.connecting.removeValue(forKey: id) != nil else { return }   // cancelled
                 self.message = done.terminationStatus == 0
                     ? "\(server.name) is now signed in for \(client.name). Restart it if the server does not show."
-                    : "\(server.name) was not signed in. Finish the sign-in in your browser, or run \(tool) mcp login \(server.name) in Terminal."
+                    : "\(server.name) was not signed in. Finish the sign-in in your browser, or press Connect to try again."
                 self.loadSignIns()
             }
         }
-        do { try process.run() } catch { message = "The sign-in could not start because \(tool) is not installed."; return }
+        do { try process.run() } catch { message = "The sign-in could not start because the \(client.name) command was not found."; return }
         connecting[id] = process
         DispatchQueue.main.asyncAfter(deadline: .now() + 180) { if process.isRunning { process.terminate() } }
     }
@@ -306,7 +320,7 @@ struct MCPView: View {
             if model.connecting[id] != nil {
                 ProgressView().controlSize(.small)
                 Button("Cancel") { model.cancelConnect(server) }.help("Finish the sign-in in your browser")
-            } else if canConnect && signedOut {
+            } else if canConnect && (signedOut || (client.name == "OpenCode" && way.text == "No key saved")) {
                 Button("Connect") { model.connect(server) }.buttonStyle(.borderedProminent)
             }
             if model.testing.contains(id) { ProgressView().controlSize(.small) }
