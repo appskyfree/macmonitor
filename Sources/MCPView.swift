@@ -42,6 +42,9 @@ final class MCPModel: ObservableObject {
     @Published var showApiKey = false
     @Published var showKeys = false
     @Published var formError = ""
+    @Published var testAsk: Server?
+    @Published var formTestAsk: Server?
+    var formRunConfirmed = false
 
     private let reading = DispatchQueue(label: "mcp.read", qos: .userInitiated)
 
@@ -130,6 +133,7 @@ final class MCPModel: ObservableObject {
             process.standardError = output
             var text = ""
             var opened = false
+            let home = server.url.flatMap { URL(string: $0)?.host }
             output.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
                 if data.isEmpty { handle.readabilityHandler = nil; return }
@@ -137,7 +141,10 @@ final class MCPModel: ObservableObject {
                 text += String(decoding: data, as: UTF8.self)
                 guard let url = signInLink(text) else { return }
                 opened = true
-                DispatchQueue.main.async { self.links[id] = url; NSWorkspace.shared.open(url) }
+                DispatchQueue.main.async {
+                    self.links[id] = url
+                    if url.host == home { NSWorkspace.shared.open(url) }
+                }
             }
         }
         process.terminationHandler = { done in
@@ -179,6 +186,11 @@ final class MCPModel: ObservableObject {
 
     func key(_ server: Server) -> String { (group?.client.name ?? "") + "/" + server.name }
 
+    /// Testing a local server runs a program, so ask first.
+    func askTest(_ server: Server) {
+        if server.url == nil { testAsk = server } else { runTest(server) }
+    }
+
     func runTest(_ server: Server) {
         let id = key(server)
         testing.insert(id)
@@ -193,6 +205,8 @@ final class MCPModel: ObservableObject {
     func testForm() {
         guard let server = readForm() else { return }
         formError = ""
+        if server.url == nil && !formRunConfirmed { formTestAsk = server; return }
+        formRunConfirmed = false
         formResult = nil
         testing.insert("form")
         DispatchQueue.global().async {
@@ -248,7 +262,7 @@ final class MCPModel: ObservableObject {
             pairs[clean(String(line[..<cut]))] = clean(String(line[line.index(after: cut)...]))
         }
         if online {
-            guard let url = URL(string: clean(address)), url.scheme?.hasPrefix("http") == true, url.host != nil
+            guard let url = URL(string: clean(address)), safeAddress(url), url.host != nil
             else { formError = "Enter a web address that starts with https://."; return nil }
             if !clean(apiKey).isEmpty { pairs["Authorization"] = "Bearer " + clean(apiKey) }
             server.url = clean(address)
@@ -350,7 +364,7 @@ struct MCPView: View {
                 Text(server.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
                 HStack(spacing: 6) {
                     Circle().fill(dot).frame(width: 6, height: 6)
-                    Text("\(way.text)  ·  \(server.url.flatMap { URL(string: $0)?.host } ?? (((server.command ?? "") as NSString).lastPathComponent + " on this Mac"))")
+                    Text("\(server.disabled ? "Turned off  ·  " : "")\(way.text)  ·  \(server.url.flatMap { URL(string: $0)?.host } ?? (((server.command ?? "") as NSString).lastPathComponent + " on this Mac"))")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if let result = shownResult(model.results[id], way.text) {
@@ -368,14 +382,15 @@ struct MCPView: View {
             if model.connecting[id] != nil {
                 ProgressView().controlSize(.small)
                 if let url = model.links[id] {
-                    Button("Open sign-in page") { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+                    // the host is named, so you can see where you are about to sign in
+                    Button("Sign in at \(url.host ?? "unknown host")") { NSWorkspace.shared.open(url) }.buttonStyle(.link)
                 }
                 Button("Cancel") { model.cancelConnect(server) }.help("Finish the sign-in in your browser")
             } else if canConnect && (signedOut || (["OpenCode", "Kilo"].contains(client.name) && way.text == "No key saved")) {
                 Button("Connect") { model.connect(server) }.buttonStyle(.borderedProminent)
             }
             if model.testing.contains(id) { ProgressView().controlSize(.small) }
-            else { Button("Test") { model.runTest(server) }.buttonStyle(.link) }
+            else { Button("Test") { model.askTest(server) }.buttonStyle(.link) }
             Menu {
                 Button("Edit", systemImage: "pencil") { model.openForm(server) }
                 Menu("Copy to") { targetButtons([server], from: client) }
@@ -472,12 +487,21 @@ struct MCPView: View {
             model.loadSignIns()
         }
         .sheet(item: $model.editing) { form($0) }
+        .confirmationDialog("Run \(model.testAsk?.name ?? "this server") to test it?", isPresented: Binding(
+            get: { model.testAsk != nil }, set: { if !$0 { model.testAsk = nil } }), presenting: model.testAsk) { server in
+            Button("Run and test") { model.runTest(server) }
+            Button("Cancel", role: .cancel) {}
+        } message: { server in
+            Text("This runs a program on your Mac with your access. Continue only if you trust it:\n\(server.commandLine)")
+        }
         .confirmationDialog("Copy to \(model.ask?.target.name ?? "app")?", isPresented: Binding(
             get: { model.ask != nil }, set: { if !$0 { model.ask = nil } }), presenting: model.ask) { ask in
             Button("Copy") { model.copy(ask) }
             Button("Cancel", role: .cancel) {}
         } message: { ask in
-            Text("Adds \(ask.servers.map { safeName($0.name) }.joined(separator: ", ")) to ~/\(ask.target.file), with any saved keys. A backup of the file is kept.")
+            let runs = ask.servers.filter { $0.url == nil }.map { "\(safeName($0.name)) runs: \($0.commandLine)" }
+            Text("Adds \(ask.servers.map { safeName($0.name) }.joined(separator: ", ")) to ~/\(ask.target.file), with any saved keys. A backup of the file is kept."
+                 + (runs.isEmpty ? "" : "\n\n\(ask.target.name) will run these programs:\n" + runs.joined(separator: "\n")))
         }
         .confirmationDialog("Delete \(model.deleteAsk?.name ?? "server")?", isPresented: Binding(
             get: { model.deleteAsk != nil }, set: { if !$0 { model.deleteAsk = nil } }), presenting: model.deleteAsk) { server in
@@ -561,5 +585,14 @@ struct MCPView: View {
             }
         }
         .padding(20).frame(width: 520)
+        .confirmationDialog("Run this command to test it?", isPresented: Binding(
+            get: { model.formTestAsk != nil }, set: { if !$0 { model.formTestAsk = nil } }), presenting: model.formTestAsk) { _ in
+            Button("Run and test") { model.formRunConfirmed = true; model.testForm() }
+            Button("Cancel", role: .cancel) {}
+        } message: { server in
+            Text("This runs a program on your Mac with your access:\n\(server.commandLine)")
+        }
+        // typed keys are not kept after the form closes
+        .onDisappear { model.apiKey = ""; model.keys = "" }
     }
 }

@@ -26,6 +26,10 @@ final class CLIModel: ObservableObject {
     }
 
     static func uninstall(_ tool: CLITool) -> String {
+        // checked here too, not only by hiding the button
+        if keptTools.contains(tool.name) || tool.commands.contains(where: keptTools.contains) {
+            return "\(tool.name) was not removed because this Mac's own work depends on it."
+        }
         if let root = tool.npmRoot {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
