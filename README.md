@@ -11,6 +11,7 @@ A small native Mac app that shows why your Mac is slow or full, and lets you do 
 | **Brew tools** | See Homebrew installs, which ones nothing depends on, and uninstall them. |
 | **MCP** | See the MCP servers of your AI apps. Add, edit, rename, delete, test, sign in, and copy a server from one app to another. |
 | **CLI** | See command-line tools and where each came from (npm, Homebrew or another installer). |
+| **Git** | Your repositories with changed and unpushed work, and the accounts on this Mac (names only, never passwords or tokens) |
 
 It also has a small always-on-top widget and a menu bar item.
 

@@ -715,6 +715,7 @@ struct ContentView: View {
                 pageTab("Brew tools", "shippingbox", 2)
                 pageTab("MCP", "point.3.connected.trianglepath.dotted", 3)
                 pageTab("CLI", "terminal", 4)
+                pageTab("Git", "arrow.triangle.branch", 5)
                 Spacer()
             }
             .padding(10)
@@ -723,7 +724,7 @@ struct ContentView: View {
             Divider()
             VStack(spacing: 14) {
             HStack {
-                Text(["Running", "Storage", "Brew tools", "MCP servers", "Terminal tools"][ui.page]).font(.title.bold())
+                Text(["Running", "Storage", "Brew tools", "MCP servers", "Terminal tools", "Git"][ui.page]).font(.title.bold())
                 Spacer()
                 if ui.page < 2 {
                 Button { (NSApp.delegate as? AppDelegate)?.toggleWidget() } label: {
@@ -749,7 +750,7 @@ struct ContentView: View {
                      help: "A load above \(model.cores) means programs are waiting for the processor.")
             }
                 }
-            if ui.page == 0 { processes } else if ui.page == 1 { storage } else if ui.page == 2 { brewTools } else if ui.page == 3 { MCPView() } else { CLIView() }
+            if ui.page == 0 { processes } else if ui.page == 1 { storage } else if ui.page == 2 { brewTools } else if ui.page == 3 { MCPView() } else if ui.page == 4 { CLIView() } else { GitView() }
             if !model.message.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "info.circle.fill").font(.title2).foregroundStyle(Color.accentColor)
@@ -1146,18 +1147,16 @@ struct WidgetView: View {
     let free: () -> Void
     let close: () -> Void
 
-    func action(_ title: String, _ icon: String, filled: Bool, _ run: @escaping () -> Void) -> some View {
+    func action(_ title: String, _ color: Color, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            Label(title, systemImage: icon).font(.system(size: 11, weight: .semibold))
-                .frame(maxWidth: .infinity).padding(.vertical, 6)
-                .foregroundStyle(filled ? Color.white : .primary)
-                .background(Capsule().fill(filled ? Color.blue : Color.primary.opacity(0.08)))
-                .contentShape(Capsule())
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+                .frame(maxWidth: .infinity).frame(height: 34).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
     var body: some View {
+        VStack(spacing: 0) {
         VStack(spacing: 12) {
             HStack(spacing: 6) {
                 Image(systemName: "gauge.medium").foregroundStyle(.blue)
@@ -1176,12 +1175,16 @@ struct WidgetView: View {
                 Ring(name: "Load", value: String(format: "%.1f", model.load),
                      fraction: model.load / Double(model.cores), color: .indigo)
             }
-            HStack(spacing: 8) {
-                action("Open", "macwindow", filled: false, open)
-                action("Free memory", "bolt.fill", filled: true, free)
+        }
+        .padding([.horizontal, .top], 14)
+        .padding(.bottom, 12)
+            Divider()
+            HStack(spacing: 0) {
+                action("Open app", .primary, open)
+                Divider().frame(height: 34)
+                action("Free memory", .blue, free)
             }
         }
-        .padding(14)
         .frame(width: 232)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.primary.opacity(0.08)))
